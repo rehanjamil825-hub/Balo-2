@@ -304,8 +304,8 @@ async function handleChat(request: Request, identity: ChatIdentity): Promise<Res
         model: settings?.model ?? null,
         fallbackModels: settings?.fallback_models ?? null,
         apiKeys: assistantKeys,
-        budgetMs: 8_000,
-        maxOutputTokens: 1024,
+        budgetMs: 7_000,
+        maxOutputTokens: 768,
       });
       return json({ answer: result.answer, engine: "balo-assistant" });
     } catch (error) {
@@ -375,8 +375,8 @@ Rules you must never break:
       model: settings?.model ?? null,
       fallbackModels: settings?.fallback_models ?? null,
       apiKeys: studentKeys,
-      budgetMs: 8_000,
-      maxOutputTokens: 1024,
+      budgetMs: 7_000,
+      maxOutputTokens: 768,
     });
 
     if (attempts.length) {

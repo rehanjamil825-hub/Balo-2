@@ -8,9 +8,9 @@
 
 const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 
-const PER_CALL_MS = 8_000;
-const DEFAULT_BUDGET_MS = 9_000;
-const DEFAULT_MAX_TOKENS = 1024;
+const PER_CALL_MS = 6_000;
+const DEFAULT_BUDGET_MS = 7_000;
+const DEFAULT_MAX_TOKENS = 768;
 
 export const DEFAULT_STUDENT_MODEL = "gemini-2.0-flash";
 export const DEFAULT_STUDENT_FALLBACKS = ["gemini-flash-latest", "gemini-2.5-flash"];

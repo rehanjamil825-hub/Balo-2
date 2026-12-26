@@ -104,12 +104,7 @@ function HeroLogo() {
 function Bubble({ m }: { m: Msg }) {
   const isUser = m.role === "user";
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.28, ease }}
-      className={`flex gap-2.5 ${isUser ? "justify-end" : "justify-start"}`}
-    >
+    <div className={`flex gap-2.5 ${isUser ? "justify-end" : "justify-start"}`}>
       {!isUser && <BaloAiMark className="mt-0.5 size-7 shrink-0" />}
       <div
         className={`max-w-[min(42rem,86%)] px-4 py-3 text-sm leading-relaxed sm:text-[0.95rem] ${
@@ -129,7 +124,7 @@ function Bubble({ m }: { m: Msg }) {
           </div>
         )}
       </div>
-    </motion.div>
+    </div>
   );
 }
 
@@ -284,28 +279,14 @@ function BaloAiPage() {
         <div className="px-3 pt-3">
           <ServerStatusNotice feature="chat" />
         </div>
-        <AnimatePresence mode="wait">
-          {chat.modeOff ? (
-            <motion.div
-              key="off"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="grid min-h-full place-items-center px-4"
-            >
+        {chat.modeOff ? (
+            <div className="grid min-h-full place-items-center px-4">
               <p className="max-w-sm text-center text-sm text-muted-foreground">
                 This mode is currently switched off by the school. Please try again later.
               </p>
-            </motion.div>
+            </div>
           ) : !started ? (
-            <motion.div
-              key={`empty-${chat.mode}`}
-              initial={{ opacity: 0, y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={{ duration: 0.4, ease }}
-              className="mx-auto flex min-h-full w-full max-w-2xl flex-col items-center justify-center px-4 py-10"
-            >
+            <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col items-center justify-center px-4 py-10">
               <motion.div
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
@@ -346,22 +327,19 @@ function BaloAiPage() {
                   </motion.button>
                 ))}
               </div>
-            </motion.div>
+            </div>
           ) : (
-            <motion.div
-              key={`chat-${chat.mode}`}
+            <div
               role="log"
               aria-live="polite"
               aria-relevant="additions text"
               aria-label="BALO AI conversation"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.25 }}
               className="mx-auto w-full max-w-2xl space-y-4 px-4 py-6 sm:px-5"
             >
               {chat.messages.map((m, i) =>
-                m.role === "assistant" && !m.content ? null : <Bubble key={i} m={m} />,
+                m.role === "assistant" && !m.content ? null : (
+                  <Bubble key={m.pending ?? `${m.role}-${i}-${m.content.slice(0, 32)}`} m={m} />
+                ),
               )}
               {chat.busy && <Typing />}
               {chat.error && (
@@ -373,9 +351,8 @@ function BaloAiPage() {
                 </div>
               )}
               <div ref={endRef} />
-            </motion.div>
+            </div>
           )}
-        </AnimatePresence>
       </div>
 
       {!chat.modeOff && (
