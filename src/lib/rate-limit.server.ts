@@ -111,7 +111,15 @@ export function isSameOriginRequest(request: Request): boolean {
   if (host) allowed.add(`${proto}://${host}`);
 
   if (allowed.has(origin)) return true;
-  // Local development on any port.
+  // Local development on any port, including LAN phones.
   if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return true;
+  if (/^http:\/\/(\d{1,3}\.){3}\d{1,3}(:\d+)?$/i.test(origin)) return true;
+  try {
+    const hostOnly = host?.split(":")[0] ?? "";
+    const originHost = new URL(origin).hostname;
+    if (hostOnly && originHost && hostOnly === originHost) return true;
+  } catch {
+    /* ignore */
+  }
   return false;
 }

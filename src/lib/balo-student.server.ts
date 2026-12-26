@@ -8,12 +8,12 @@
 
 const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 
-const PER_CALL_MS = 6_000;
-const DEFAULT_BUDGET_MS = 7_000;
-const DEFAULT_MAX_TOKENS = 768;
+const PER_CALL_MS = 8_000;
+const DEFAULT_BUDGET_MS = 8_000;
+const DEFAULT_MAX_TOKENS = 1024;
 
 export const DEFAULT_STUDENT_MODEL = "gemini-2.0-flash";
-export const DEFAULT_STUDENT_FALLBACKS = ["gemini-flash-latest", "gemini-2.5-flash"];
+export const DEFAULT_STUDENT_FALLBACKS = ["gemini-flash-latest"];
 export type StudentTurn = { role: "user" | "assistant"; content: string };
 
 type GeminiPart = { text: string } | { inlineData: { mimeType: string; data: string } };
@@ -157,11 +157,11 @@ export async function generateStudentAnswer(opts: {
 
   const chain = Array.from(
     new Set(
-      [opts.model, ...(opts.fallbackModels ?? []), DEFAULT_STUDENT_MODEL, ...DEFAULT_STUDENT_FALLBACKS]
+      [DEFAULT_STUDENT_MODEL, opts.model, ...(opts.fallbackModels ?? []), ...DEFAULT_STUDENT_FALLBACKS]
         .map((m) => (m ?? "").trim())
         .filter((m) => m && !isSlowModel(m)),
     ),
-  ).slice(0, 2);
+  ).slice(0, 1);
 
   const contents = buildContents(opts.history, opts.message, opts.imageDataUrl);
   const apiKey = opts.apiKeys.find((k) => k);

@@ -134,8 +134,6 @@ export function useBaloChat(_active = true) {
       setInput("");
       setImage(null);
 
-      const timer = window.setTimeout(() => controller.abort(), 12_000);
-
       try {
         const res = await fetch("/api/chat", {
           method: "POST",
@@ -195,13 +193,16 @@ export function useBaloChat(_active = true) {
         if (pendingId !== requestRef.current) return;
         const failure = e as { name?: string; code?: string; message?: string };
         const aborted = failure.name === "AbortError" || failure.code === "ABORT_ERR";
-        setError(aborted ? "BALO AI took too long. Please try again." : (failure.message ?? "Something went wrong."));
+        setError(
+          aborted
+            ? "The last question was cancelled. Please try again."
+            : (failure.message ?? "Something went wrong."),
+        );
         setMsgs((p) => ({
           ...p,
           [usedMode]: p[usedMode].filter((m) => m.pending !== pendingId),
         }));
       } finally {
-        clearTimeout(timer);
         if (pendingId === requestRef.current) {
           busyRef.current = false;
           setBusy(false);
