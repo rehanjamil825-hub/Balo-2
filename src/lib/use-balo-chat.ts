@@ -182,12 +182,15 @@ export function useBaloChat(_active = true) {
           throw new Error(payload.error || "BALO AI could not answer that. Please try again.");
         }
 
-        setMsgs((p) => ({
-          ...p,
-          [usedMode]: p[usedMode].map((m) =>
-            m.pending === pendingId ? { role: "assistant" as const, content: answer } : m,
-          ),
-        }));
+        setMsgs((p) => {
+          const list = p[usedMode];
+          const idx = list.findIndex((m) => m.pending === pendingId);
+          const next = [...list];
+          const filled: Msg = { role: "assistant", content: answer };
+          if (idx >= 0) next[idx] = filled;
+          else next.push(filled);
+          return { ...p, [usedMode]: next };
+        });
       } catch (e: unknown) {
         if (pendingId !== requestRef.current) return;
         const failure = e as { name?: string; code?: string; message?: string };
