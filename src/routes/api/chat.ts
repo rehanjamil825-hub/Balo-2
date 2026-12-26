@@ -331,13 +331,13 @@ async function handleChat(request: Request, identity: ChatIdentity): Promise<Res
         model: settings?.model ?? null,
         fallbackModels: settings?.fallback_models ?? null,
         apiKeys: assistantKeys,
-        budgetMs: 8_000,
-        maxOutputTokens: 1024,
+        budgetMs: 28_000,
+        maxOutputTokens: 2048,
       });
       return json({ answer: result.answer, engine: "balo-assistant" });
     } catch (error) {
-      console.error("[balo-ai] assistant backend failed, using school records", error);
-      return json({ answer: local.answer, engine: "balo-assistant" });
+      console.error("[balo-ai] assistant Gemini failed", error);
+      return errorJson("BALO AI could not reach Gemini. Please try again.", 503);
     }
   }
 
@@ -402,8 +402,8 @@ Rules you must never break:
       model: settings?.model ?? null,
       fallbackModels: settings?.fallback_models ?? null,
       apiKeys: studentKeys,
-      budgetMs: 8_000,
-      maxOutputTokens: 1024,
+      budgetMs: 28_000,
+      maxOutputTokens: 2048,
     });
 
     if (attempts.length) {
