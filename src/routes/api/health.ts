@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { loadServerEnv } from "@/lib/server-env";
 
 /**
  * Deployment health check.
@@ -12,6 +13,7 @@ export const Route = createFileRoute("/api/health")({
   server: {
     handlers: {
       GET: async () => {
+        loadServerEnv();
         const has = (name: string) => Boolean(process.env[name]?.trim());
         const supabaseReady =
           has("SUPABASE_URL") &&

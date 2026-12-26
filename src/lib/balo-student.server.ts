@@ -1,13 +1,15 @@
 /**
- * BALO AI talks to Google Gemini. gemini-2.0-flash was shut down in 2026;
- * current Flash IDs are 3.5-lite / 3.6 / flash-latest. Thinking is turned
- * off so the reply is real text, not an empty thought-only payload.
+ * BALO AI → Google Gemini.
+ *
+ * Tries generateContent, then the OpenAI-compatible chat endpoint. Current
+ * Flash aliases first; thinking tokens are given enough output budget so the
+ * visible answer is not empty.
  */
 
-const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
+import { loadServerEnv } from "@/lib/server-env";
 
-const PER_CALL_MS = 18_000;
-const DEFAULT_BUDGET_MS = 28_000;
+const PER_CALL_MS = 20_000;
+const DEFAULT_BUDGET_MS = 30_000;
 const DEFAULT_MAX_TOKENS = 4096;
 
 export const DEFAULT_STUDENT_MODEL = "gemini-flash-latest";
@@ -68,24 +70,34 @@ async function fetchWithTimeout(url: string, init: RequestInit, ms: number) {
   }
 }
 
-async function callGemini(opts: {
+function readGeminiText(payload: GeminiPayload) {
+  const parts = payload?.candidates?.[0]?.content?.parts ?? [];
+  const visible = parts
+    .map((p) => {
+      if (!p || p.thought === true) return "";
+      return typeof p.text === "string" ? p.text : "";
+    })
+    .join("")
+    .trim();
+  if (visible) return visible;
+  // Some thinking models only populate text on thought parts.
+  return parts
+    .map((p) => (typeof p?.text === "string" ? p.text : ""))
+    .join("")
+    .trim();
+}
+
+async function callGenerateContent(opts: {
   apiKey: string;
   model: string;
   system: string;
   contents: unknown;
   timeoutMs: number;
   maxOutputTokens: number;
-  disableThinking: boolean;
+  version: "v1beta" | "v1";
 }) {
-  const generationConfig: Record<string, unknown> = {
-    temperature: 0.4,
-    maxOutputTokens: opts.maxOutputTokens,
-  };
-  // Do not send thinkingConfig: Gemini 3 rejects thinkingBudget: 0 with a
-  // generic 400 "invalid", which used to abort the whole model chain.
-
   const res = await fetchWithTimeout(
-    `${GEMINI_BASE}/${encodeURIComponent(opts.model)}:generateContent`,
+    `https://generativelanguage.googleapis.com/${opts.version}/models/${encodeURIComponent(opts.model)}:generateContent`,
     {
       method: "POST",
       headers: {
@@ -95,7 +107,10 @@ async function callGemini(opts: {
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: opts.system }] },
         contents: opts.contents,
-        generationConfig,
+        generationConfig: {
+          temperature: 0.4,
+          maxOutputTokens: opts.maxOutputTokens,
+        },
       }),
     },
     opts.timeoutMs,
@@ -121,14 +136,7 @@ async function callGemini(opts: {
     throw new Error("Malformed response from the tutoring service.");
   }
 
-  const text: string = (payload?.candidates?.[0]?.content?.parts ?? [])
-    .map((p) => {
-      if (!p || p.thought === true) return "";
-      return typeof p.text === "string" ? p.text : "";
-    })
-    .join("")
-    .trim();
-
+  const text = readGeminiText(payload);
   if (!text) {
     const reason = payload?.candidates?.[0]?.finishReason ?? payload?.promptFeedback?.blockReason;
     throw new Error(`Empty answer${reason ? ` (${reason})` : ""}`);
@@ -136,22 +144,71 @@ async function callGemini(opts: {
   return text;
 }
 
-async function callGeminiFast(opts: {
+async function callOpenAICompat(opts: {
   apiKey: string;
   model: string;
   system: string;
-  contents: unknown;
+  history: StudentTurn[];
+  message: string;
   timeoutMs: number;
   maxOutputTokens: number;
 }) {
-  return await callGemini({ ...opts, disableThinking: false });
+  const messages: { role: string; content: string }[] = [{ role: "system", content: opts.system }];
+  for (const turn of opts.history) {
+    messages.push({
+      role: turn.role === "assistant" ? "assistant" : "user",
+      content: turn.content,
+    });
+  }
+  messages.push({ role: "user", content: opts.message || "Please help me with this." });
+
+  const res = await fetchWithTimeout(
+    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${opts.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: opts.model,
+        messages,
+        temperature: 0.4,
+        max_tokens: opts.maxOutputTokens,
+      }),
+    },
+    opts.timeoutMs,
+  );
+
+  const raw = await res.text();
+  if (!res.ok) {
+    let msg = raw.slice(0, 300);
+    try {
+      msg = JSON.parse(raw)?.error?.message ?? msg;
+    } catch {
+      /* keep */
+    }
+    const err = new Error(msg) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  }
+
+  let payload: { choices?: { message?: { content?: string } }[] } = {};
+  try {
+    payload = JSON.parse(raw);
+  } catch {
+    throw new Error("Malformed response from the tutoring service.");
+  }
+  const text = payload.choices?.[0]?.message?.content?.trim() ?? "";
+  if (!text) throw new Error("Empty answer");
+  return text;
 }
 
 function shouldRetry(status?: number, message = "") {
   if (status === undefined || status === 404 || status === 408 || status === 429 || (status ?? 0) >= 500) {
     return true;
   }
-  if (status === 400 && /not found|invalid|unknown model/i.test(message)) return true;
+  if (status === 400 && /not found|invalid|unknown model|thinking/i.test(message)) return true;
   if (/empty answer/i.test(message)) return true;
   return false;
 }
@@ -167,6 +224,7 @@ export async function generateStudentAnswer(opts: {
   budgetMs?: number;
   maxOutputTokens?: number;
 }): Promise<{ answer: string; model: string; attempts: GeminiAttempt[] }> {
+  loadServerEnv();
   const attempts: GeminiAttempt[] = [];
   const budgetMs = opts.budgetMs ?? DEFAULT_BUDGET_MS;
   const maxOutputTokens = opts.maxOutputTokens ?? DEFAULT_MAX_TOKENS;
@@ -192,24 +250,56 @@ export async function generateStudentAnswer(opts: {
     if (!apiKey) continue;
     for (const model of chain) {
       const left = deadline - Date.now();
-      if (left < 2000) break;
+      if (left < 2500) break;
+      const timeoutMs = Math.min(PER_CALL_MS, left);
       try {
-        const answer = await callGeminiFast({
-          apiKey,
-          model,
-          system: opts.system,
-          contents,
-          timeoutMs: Math.min(PER_CALL_MS, left),
-          maxOutputTokens,
-        });
-        return { answer, model, attempts };
-      } catch (error: unknown) {
-        const failure = error as { status?: number; message?: string };
-        const status = failure.status;
-        const message = String(failure.message ?? error).slice(0, 200);
-        attempts.push({ model, keyIndex, status, message });
-        if (status === 401 || status === 403) break;
-        if (!shouldRetry(status, message)) break;
+        try {
+          const answer = await callGenerateContent({
+            apiKey,
+            model,
+            system: opts.system,
+            contents,
+            timeoutMs,
+            maxOutputTokens,
+            version: "v1beta",
+          });
+          return { answer, model, attempts };
+        } catch (first: unknown) {
+          const fail = first as { status?: number };
+          if (fail.status === 404) {
+            const answer = await callGenerateContent({
+              apiKey,
+              model,
+              system: opts.system,
+              contents,
+              timeoutMs,
+              maxOutputTokens,
+              version: "v1",
+            });
+            return { answer, model, attempts };
+          }
+          throw first;
+        }
+      } catch {
+        try {
+          const answer = await callOpenAICompat({
+            apiKey,
+            model,
+            system: opts.system,
+            history: opts.history,
+            message: opts.message,
+            timeoutMs,
+            maxOutputTokens,
+          });
+          return { answer, model, attempts };
+        } catch (error: unknown) {
+          const failure = error as { status?: number; message?: string };
+          const status = failure.status;
+          const message = String(failure.message ?? error).slice(0, 200);
+          attempts.push({ model, keyIndex, status, message });
+          if (status === 401 || status === 403) break;
+          if (!shouldRetry(status, message)) break;
+        }
       }
     }
   }
