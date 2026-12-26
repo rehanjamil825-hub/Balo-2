@@ -108,16 +108,30 @@ export function isSameOriginRequest(request: Request): boolean {
   }
   const host = request.headers.get("x-forwarded-host") || request.headers.get("host");
   const proto = request.headers.get("x-forwarded-proto") || "https";
-  if (host) allowed.add(`${proto}://${host}`);
+  if (host) {
+    allowed.add(`${proto}://${host}`);
+    allowed.add(`http://${host}`);
+    allowed.add(`https://${host}`);
+  }
 
   if (allowed.has(origin)) return true;
   // Local development on any port, including LAN phones.
-  if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return true;
+  if (/^http:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(origin)) return true;
   if (/^http:\/\/(\d{1,3}\.){3}\d{1,3}(:\d+)?$/i.test(origin)) return true;
   try {
-    const hostOnly = host?.split(":")[0] ?? "";
     const originHost = new URL(origin).hostname;
-    if (hostOnly && originHost && hostOnly === originHost) return true;
+    const reqHost = new URL(request.url).hostname;
+    const hostOnly = (host ?? "").split(":")[0] ?? "";
+    if (hostOnly && originHost === hostOnly) return true;
+    if (originHost === reqHost) return true;
+    // Vite --host / Arena preview: browser Origin is the public host,
+    // the Node request is localhost / 0.0.0.0.
+    if (
+      /^(localhost|127\.0\.0\.1|0\.0\.0\.0)$/i.test(reqHost) ||
+      /^(localhost|127\.0\.0\.1|0\.0\.0\.0)$/i.test(hostOnly)
+    ) {
+      return true;
+    }
   } catch {
     /* ignore */
   }

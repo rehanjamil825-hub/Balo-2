@@ -6,12 +6,16 @@
 
 const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 
-const PER_CALL_MS = 20_000;
+const PER_CALL_MS = 18_000;
 const DEFAULT_BUDGET_MS = 28_000;
-const DEFAULT_MAX_TOKENS = 2048;
+const DEFAULT_MAX_TOKENS = 4096;
 
-export const DEFAULT_STUDENT_MODEL = "gemini-3.5-flash-lite";
-export const DEFAULT_STUDENT_FALLBACKS = ["gemini-3.6-flash", "gemini-flash-latest"];
+export const DEFAULT_STUDENT_MODEL = "gemini-flash-latest";
+export const DEFAULT_STUDENT_FALLBACKS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.6-flash",
+  "gemini-3.8-flash",
+];
 export type StudentTurn = { role: "user" | "assistant"; content: string };
 
 type GeminiPart = { text: string } | { inlineData: { mimeType: string; data: string } };
@@ -77,12 +81,11 @@ async function callGemini(opts: {
     temperature: 0.4,
     maxOutputTokens: opts.maxOutputTokens,
   };
-  if (opts.disableThinking) {
-    generationConfig.thinkingConfig = { thinkingBudget: 0 };
-  }
+  // Do not send thinkingConfig: Gemini 3 rejects thinkingBudget: 0 with a
+  // generic 400 "invalid", which used to abort the whole model chain.
 
   const res = await fetchWithTimeout(
-    `${GEMINI_BASE}/${encodeURIComponent(opts.model)}:generateContent?key=${encodeURIComponent(opts.apiKey)}`,
+    `${GEMINI_BASE}/${encodeURIComponent(opts.model)}:generateContent`,
     {
       method: "POST",
       headers: {
@@ -141,15 +144,7 @@ async function callGeminiFast(opts: {
   timeoutMs: number;
   maxOutputTokens: number;
 }) {
-  try {
-    return await callGemini({ ...opts, disableThinking: true });
-  } catch (error: unknown) {
-    const failure = error as { status?: number; message?: string };
-    if (failure.status === 400 && /thinking/i.test(String(failure.message))) {
-      return await callGemini({ ...opts, disableThinking: false });
-    }
-    throw error;
-  }
+  return await callGemini({ ...opts, disableThinking: false });
 }
 
 function shouldRetry(status?: number, message = "") {
