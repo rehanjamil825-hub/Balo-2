@@ -337,7 +337,7 @@ async function handleChat(request: Request, identity: ChatIdentity): Promise<Res
       return json({ answer: result.answer, engine: "balo-assistant" });
     } catch (error) {
       console.error("[balo-ai] assistant Gemini failed", error);
-      return errorJson("BALO AI could not reach Gemini. Please try again.", 503);
+      return errorJson("BALO AI could not answer that. Please try again.", 503);
     }
   }
 
