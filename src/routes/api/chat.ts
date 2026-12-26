@@ -304,6 +304,8 @@ async function handleChat(request: Request, identity: ChatIdentity): Promise<Res
         model: settings?.model ?? null,
         fallbackModels: settings?.fallback_models ?? null,
         apiKeys: assistantKeys,
+        budgetMs: 8_000,
+        maxOutputTokens: 1024,
       });
       return json({ answer: result.answer, engine: "balo-assistant" });
     } catch (error) {
@@ -373,6 +375,8 @@ Rules you must never break:
       model: settings?.model ?? null,
       fallbackModels: settings?.fallback_models ?? null,
       apiKeys: studentKeys,
+      budgetMs: 8_000,
+      maxOutputTokens: 1024,
     });
 
     if (attempts.length) {
@@ -400,6 +404,9 @@ Rules you must never break:
         { error: "The tutor is very busy right now. Please try again in a few moments." },
         429,
       );
+    }
+    if (status === 408 || /timed out/i.test(msg)) {
+      return json({ error: "The tutor took too long. Please try again." }, 504);
     }
     if (status === 401 || status === 403) {
       return json(

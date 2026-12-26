@@ -1,25 +1,19 @@
 /**
- * BALO AI Student engine — talks directly to the Google Gemini API from the
- * server using mode-specific API-key secrets. Keys never reach the browser.
+ * BALO AI Student engine — one Gemini Flash call, no thinking round-trips.
  *
- * The preferred model and the fallback chain are read from the `ai_settings`
- * table so the school can change models from the admin dashboard without any
- * frontend change. Models and keys are both retried for temporary failures.
+ * Lite IDs and thinkingBudget:0 404/400, which turned every prompt into
+ * several serial API calls. gemini-2.0-flash does not think by default and
+ * only falls over on a fast 404.
  */
 
 const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 
-/** Safe defaults if the backend settings row has no model configured.
- *  Prefer the auto-updating alias, then current Flash IDs. Gemini 3.x
- *  Flash models think by default; thinking tokens count against
- *  maxOutputTokens, so the chain must leave room for real text. */
-export const DEFAULT_STUDENT_MODEL = "gemini-flash-latest";
-export const DEFAULT_STUDENT_FALLBACKS = [
-  "gemini-3.5-flash",
-  "gemini-3.6-flash",
-  "gemini-2.5-flash",
-  "gemini-2.0-flash",
-];
+const PER_CALL_MS = 8_000;
+const DEFAULT_BUDGET_MS = 9_000;
+const DEFAULT_MAX_TOKENS = 1024;
+
+export const DEFAULT_STUDENT_MODEL = "gemini-2.0-flash";
+export const DEFAULT_STUDENT_FALLBACKS = ["gemini-flash-latest", "gemini-2.5-flash"];
 export type StudentTurn = { role: "user" | "assistant"; content: string };
 
 type GeminiPart = { text: string } | { inlineData: { mimeType: string; data: string } };
@@ -52,32 +46,57 @@ type GeminiPayload = {
 };
 type GeminiAttempt = { model: string; keyIndex: number; status?: number; message: string };
 
+function timeoutError(message = "Timed out waiting for the tutoring service.") {
+  const err = new Error(message) as Error & { status?: number };
+  err.status = 408;
+  return err;
+}
+
+function isSlowModel(model: string) {
+  return /gemini-3|thinking|1\.5/i.test(model);
+}
+
+async function fetchWithTimeout(url: string, init: RequestInit, ms: number) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (error: unknown) {
+    const failure = error as { name?: string; code?: string };
+    if (failure.name === "AbortError" || failure.code === "ABORT_ERR") throw timeoutError();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function callGemini(opts: {
   apiKey: string;
   model: string;
   system: string;
   contents: unknown;
+  timeoutMs: number;
+  maxOutputTokens: number;
 }) {
-  const res = await fetch(`${GEMINI_BASE}/${encodeURIComponent(opts.model)}:generateContent`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": opts.apiKey,
-    },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: opts.system }] },
-      contents: opts.contents,
-      generationConfig: {
-        temperature: 0.6,
-        // Gemini 3 Flash spends thinking tokens from this budget first.
-        // Kept deliberately modest: a public endpoint must not be able to
-        // trigger very large (expensive) generations.
-        maxOutputTokens: 4096,
+  const res = await fetchWithTimeout(
+    `${GEMINI_BASE}/${encodeURIComponent(opts.model)}:generateContent`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": opts.apiKey,
       },
-    }),
-    // Never hold a slot open indefinitely if Google stalls.
-    signal: AbortSignal.timeout(45_000),
-  });
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: opts.system }] },
+        contents: opts.contents,
+        generationConfig: {
+          temperature: 0.4,
+          maxOutputTokens: opts.maxOutputTokens,
+        },
+      }),
+    },
+    opts.timeoutMs,
+  );
 
   const raw = await res.text();
   if (!res.ok) {
@@ -114,18 +133,8 @@ async function callGemini(opts: {
   return text;
 }
 
-/** Statuses worth retrying on the next model in the chain. */
 function shouldRetry(status?: number, message = "") {
-  if (
-    status === undefined ||
-    status === 404 ||
-    status === 408 ||
-    status === 429 ||
-    (status ?? 0) >= 500
-  ) {
-    return true;
-  }
-  // Unknown / retired model names come back as 400 "is not found".
+  if (status === 404 || status === 429 || (status ?? 0) >= 500) return true;
   if (status === 400 && /not found|invalid|unknown model/i.test(message)) return true;
   return false;
 }
@@ -138,43 +147,49 @@ export async function generateStudentAnswer(opts: {
   model?: string | null;
   fallbackModels?: string[] | null;
   apiKeys: string[];
+  budgetMs?: number;
+  maxOutputTokens?: number;
 }): Promise<{ answer: string; model: string; attempts: GeminiAttempt[] }> {
   const attempts: GeminiAttempt[] = [];
-  // Always append the built-in chain so a stale admin model (or empty
-  // fallbacks row) cannot leave BALO AI with a single failing ID.
+  const budgetMs = opts.budgetMs ?? DEFAULT_BUDGET_MS;
+  const maxOutputTokens = opts.maxOutputTokens ?? DEFAULT_MAX_TOKENS;
+  const deadline = Date.now() + budgetMs;
+
   const chain = Array.from(
     new Set(
-      [
-        opts.model,
-        ...(opts.fallbackModels ?? []),
-        DEFAULT_STUDENT_MODEL,
-        ...DEFAULT_STUDENT_FALLBACKS,
-      ]
+      [opts.model, ...(opts.fallbackModels ?? []), DEFAULT_STUDENT_MODEL, ...DEFAULT_STUDENT_FALLBACKS]
         .map((m) => (m ?? "").trim())
-        .filter(Boolean),
+        .filter((m) => m && !isSlowModel(m)),
     ),
-  );
+  ).slice(0, 2);
 
   const contents = buildContents(opts.history, opts.message, opts.imageDataUrl);
-  for (let keyIndex = 0; keyIndex < opts.apiKeys.length; keyIndex += 1) {
-    const apiKey = opts.apiKeys[keyIndex];
-    if (!apiKey) continue;
-    for (const model of chain) {
-      try {
-        const answer = await callGemini({
-          apiKey,
-          model,
-          system: opts.system,
-          contents,
-        });
-        return { answer, model, attempts };
-      } catch (error: unknown) {
-        const failure = error as { status?: number; message?: string };
-        const status = failure.status;
-        const message = String(failure.message ?? error).slice(0, 200);
-        attempts.push({ model, keyIndex, status, message });
-        if (!shouldRetry(status, message)) break;
-      }
+  const apiKey = opts.apiKeys.find((k) => k);
+  if (!apiKey) {
+    const err = new Error("No tutoring model is available.") as Error & { status?: number };
+    err.status = 401;
+    throw err;
+  }
+
+  for (const model of chain) {
+    const left = deadline - Date.now();
+    if (left < 1500) break;
+    try {
+      const answer = await callGemini({
+        apiKey,
+        model,
+        system: opts.system,
+        contents,
+        timeoutMs: Math.min(PER_CALL_MS, left),
+        maxOutputTokens,
+      });
+      return { answer, model, attempts };
+    } catch (error: unknown) {
+      const failure = error as { status?: number; message?: string };
+      const status = failure.status;
+      const message = String(failure.message ?? error).slice(0, 200);
+      attempts.push({ model, keyIndex: 0, status, message });
+      if (!shouldRetry(status, message)) break;
     }
   }
 
