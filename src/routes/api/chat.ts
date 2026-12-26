@@ -65,6 +65,20 @@ function clean(v: unknown, max: number) {
   return typeof v === "string" ? v.trim().slice(0, max) : "";
 }
 
+async function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 function parseClientHistory(raw: unknown): StudentTurn[] {
   if (!Array.isArray(raw)) return [];
   const out: StudentTurn[] = [];
@@ -179,12 +193,17 @@ async function handleChat(request: Request, identity: ChatIdentity): Promise<Res
   }
 
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const empty = { data: null };
 
-  const { data: settings } = await supabaseAdmin
-    .from("ai_settings")
-    .select("is_enabled, system_instructions, provider, model, fallback_models")
-    .eq("mode", mode)
-    .maybeSingle();
+  const { data: settings } = await withTimeout(
+    supabaseAdmin
+      .from("ai_settings")
+      .select("is_enabled, system_instructions, provider, model, fallback_models")
+      .eq("mode", mode)
+      .maybeSingle(),
+    2000,
+    empty,
+  );
 
   if (settings && settings.is_enabled === false) {
     return errorJson(
@@ -196,20 +215,24 @@ async function handleChat(request: Request, identity: ChatIdentity): Promise<Res
   }
 
   // ---- Build verified context -------------------------------------
-  const [{ data: knowledge }, { data: docs }] = await Promise.all([
-    supabaseAdmin
-      .from("ai_knowledge")
-      .select("category, title, content")
-      .eq("mode", mode)
-      .eq("is_active", true)
-      .limit(50),
-    supabaseAdmin
-      .from("ai_documents")
-      .select("title, doc_type, extracted_text")
-      .eq("mode", mode)
-      .eq("is_active", true)
-      .limit(40),
-  ]);
+  const [{ data: knowledge }, { data: docs }] = await withTimeout(
+    Promise.all([
+      supabaseAdmin
+        .from("ai_knowledge")
+        .select("category, title, content")
+        .eq("mode", mode)
+        .eq("is_active", true)
+        .limit(50),
+      supabaseAdmin
+        .from("ai_documents")
+        .select("title, doc_type, extracted_text")
+        .eq("mode", mode)
+        .eq("is_active", true)
+        .limit(40),
+    ]),
+    2000,
+    [empty, empty],
+  );
 
   const dbSections: ContextSection[] = [];
   for (const k of knowledge ?? []) {
@@ -226,22 +249,26 @@ async function handleChat(request: Request, identity: ChatIdentity): Promise<Res
 
   if (mode === "assistant") {
     const nowIso = new Date().toISOString();
-    const [{ data: notices }, { data: anns }] = await Promise.all([
-      supabaseAdmin
-        .from("notices")
-        .select("title, body, publish_at")
-        .eq("is_published", true)
-        .lte("publish_at", nowIso)
-        .order("publish_at", { ascending: false })
-        .limit(25),
-      supabaseAdmin
-        .from("announcements")
-        .select("message, publish_at")
-        .eq("is_published", true)
-        .lte("publish_at", nowIso)
-        .order("publish_at", { ascending: false })
-        .limit(15),
-    ]);
+    const [{ data: notices }, { data: anns }] = await withTimeout(
+      Promise.all([
+        supabaseAdmin
+          .from("notices")
+          .select("title, body, publish_at")
+          .eq("is_published", true)
+          .lte("publish_at", nowIso)
+          .order("publish_at", { ascending: false })
+          .limit(25),
+        supabaseAdmin
+          .from("announcements")
+          .select("message, publish_at")
+          .eq("is_published", true)
+          .lte("publish_at", nowIso)
+          .order("publish_at", { ascending: false })
+          .limit(15),
+      ]),
+      2000,
+      [empty, empty],
+    );
     if (notices?.length) {
       dbSections.unshift({
         title: "Notice board — current notices",
@@ -304,8 +331,8 @@ async function handleChat(request: Request, identity: ChatIdentity): Promise<Res
         model: settings?.model ?? null,
         fallbackModels: settings?.fallback_models ?? null,
         apiKeys: assistantKeys,
-        budgetMs: 7_000,
-        maxOutputTokens: 768,
+        budgetMs: 8_000,
+        maxOutputTokens: 1024,
       });
       return json({ answer: result.answer, engine: "balo-assistant" });
     } catch (error) {
@@ -375,8 +402,8 @@ Rules you must never break:
       model: settings?.model ?? null,
       fallbackModels: settings?.fallback_models ?? null,
       apiKeys: studentKeys,
-      budgetMs: 7_000,
-      maxOutputTokens: 768,
+      budgetMs: 8_000,
+      maxOutputTokens: 1024,
     });
 
     if (attempts.length) {
