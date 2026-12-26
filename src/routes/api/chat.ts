@@ -10,6 +10,7 @@ import {
   type ContextSection,
 } from "@/lib/balo-assistant.server";
 import { generateStudentAnswer, type StudentTurn } from "@/lib/balo-student.server";
+import { loadServerEnv } from "@/lib/server-env";
 import { prepareChatHistory } from "@/lib/balo-history.server";
 import { checkAll, clientAddress, isSameOriginRequest } from "@/lib/rate-limit.server";
 import {
@@ -41,6 +42,7 @@ const MAX_CONCURRENT_ANSWERS = 12;
 let inFlight = 0;
 
 function secretList(...names: string[]) {
+  loadServerEnv();
   return names
     .map((name) => process.env[name]?.trim())
     .filter((value): value is string => Boolean(value));
