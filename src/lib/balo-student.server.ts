@@ -1,10 +1,9 @@
 /**
  * BALO AI Student engine — one Gemini Flash call, no thinking round-trips.
  *
- * Earlier “speed” passes tried Lite IDs and sent thinkingBudget: 0. Those
- * models 404 or reject the config, so every prompt became 2–4 serial API
- * calls and felt slower. This path uses gemini-2.0-flash (no thinking by
- * default) and only falls over on a fast 404.
+ * Lite IDs and thinkingBudget:0 404/400, which turned every prompt into
+ * several serial API calls. gemini-2.0-flash does not think by default and
+ * only falls over on a fast 404.
  */
 
 const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
@@ -31,9 +30,7 @@ function buildContents(history: StudentTurn[], message: string, imageDataUrl: st
     parts: [{ text: turn.content }] as GeminiPart[],
   }));
 
-  const parts: GeminiPart[] = [
-    { text: message || "Please read this image and help me with it." },
-  ];
+  const parts: GeminiPart[] = [{ text: message || "Please read this image and help me with it." }];
   if (imageDataUrl) {
     const img = parseDataUrl(imageDataUrl);
     if (img) parts.push({ inlineData: img });
@@ -42,6 +39,11 @@ function buildContents(history: StudentTurn[], message: string, imageDataUrl: st
   return contents;
 }
 
+type GeminiReplyPart = { text?: string; thought?: boolean };
+type GeminiPayload = {
+  candidates?: { content?: { parts?: GeminiReplyPart[] }; finishReason?: string }[];
+  promptFeedback?: { blockReason?: string };
+};
 type GeminiAttempt = { model: string; keyIndex: number; status?: number; message: string };
 
 function timeoutError(message = "Timed out waiting for the tutoring service.") {
@@ -59,8 +61,9 @@ async function fetchWithTimeout(url: string, init: RequestInit, ms: number) {
   const timer = setTimeout(() => controller.abort(), ms);
   try {
     return await fetch(url, { ...init, signal: controller.signal });
-  } catch (error: any) {
-    if (error?.name === "AbortError" || error?.code === "ABORT_ERR") throw timeoutError();
+  } catch (error: unknown) {
+    const failure = error as { name?: string; code?: string };
+    if (failure.name === "AbortError" || failure.code === "ABORT_ERR") throw timeoutError();
     throw error;
   } finally {
     clearTimeout(timer);
@@ -108,15 +111,15 @@ async function callGemini(opts: {
     throw err;
   }
 
-  let payload: any = {};
+  let payload: GeminiPayload = {};
   try {
-    payload = JSON.parse(raw);
+    payload = JSON.parse(raw) as GeminiPayload;
   } catch {
     throw new Error("Malformed response from the tutoring service.");
   }
 
   const text: string = (payload?.candidates?.[0]?.content?.parts ?? [])
-    .map((p: any) => {
+    .map((p) => {
       if (!p || p.thought === true) return "";
       return typeof p.text === "string" ? p.text : "";
     })
@@ -181,9 +184,10 @@ export async function generateStudentAnswer(opts: {
         maxOutputTokens,
       });
       return { answer, model, attempts };
-    } catch (error: any) {
-      const status = error?.status as number | undefined;
-      const message = String(error?.message ?? error).slice(0, 200);
+    } catch (error: unknown) {
+      const failure = error as { status?: number; message?: string };
+      const status = failure.status;
+      const message = String(failure.message ?? error).slice(0, 200);
       attempts.push({ model, keyIndex: 0, status, message });
       if (!shouldRetry(status, message)) break;
     }

@@ -64,7 +64,11 @@ export function useBaloChat(_active = true) {
       const [{ data: s }, { data: c }, { data: sub }] = await Promise.all([
         supabase.from("ai_settings").select("mode, is_enabled"),
         supabase.from("ai_classes").select("id, name").eq("is_active", true).order("sort_order"),
-        supabase.from("ai_subjects").select("name, class_id").eq("is_active", true).order("sort_order"),
+        supabase
+          .from("ai_subjects")
+          .select("name, class_id")
+          .eq("is_active", true)
+          .order("sort_order"),
       ]);
       if (!alive) return;
       if (s) {
@@ -75,7 +79,9 @@ export function useBaloChat(_active = true) {
       setClassRows((c ?? []) as ClassRow[]);
       setSubjectRows((sub ?? []) as SubjectRow[]);
     })();
-    return () => { alive = false; };
+    return () => {
+      alive = false;
+    };
   }, []);
 
   const selectedClassId = classRows.find((c) => c.name === classLabel)?.id ?? null;
@@ -93,7 +99,7 @@ export function useBaloChat(_active = true) {
   const pickImage = useCallback((file: File | undefined | null) => {
     if (!file) return;
     if (!file.type.startsWith("image/")) return setError("Please choose an image file.");
-    if (file.size > 5 * 1024 * 1024) return setError("Image must be under 5 MB.");
+    if (file.size > 4 * 1024 * 1024) return setError("Image must be under 4 MB.");
     const reader = new FileReader();
     reader.onload = () => setImage(String(reader.result));
     reader.readAsDataURL(file);
@@ -134,6 +140,7 @@ export function useBaloChat(_active = true) {
         const res = await fetch("/api/chat", {
           method: "POST",
           cache: "no-store",
+          credentials: "same-origin",
           signal: controller.signal,
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -181,14 +188,11 @@ export function useBaloChat(_active = true) {
             m.pending === pendingId ? { role: "assistant" as const, content: answer } : m,
           ),
         }));
-      } catch (e: any) {
+      } catch (e: unknown) {
         if (pendingId !== requestRef.current) return;
-        const aborted = e?.name === "AbortError" || e?.code === "ABORT_ERR";
-        setError(
-          aborted
-            ? "BALO AI took too long. Please try again."
-            : (e?.message ?? "Something went wrong."),
-        );
+        const failure = e as { name?: string; code?: string; message?: string };
+        const aborted = failure.name === "AbortError" || failure.code === "ABORT_ERR";
+        setError(aborted ? "BALO AI took too long. Please try again." : (failure.message ?? "Something went wrong."));
         setMsgs((p) => ({
           ...p,
           [usedMode]: p[usedMode].filter((m) => m.pending !== pendingId),
@@ -217,19 +221,28 @@ export function useBaloChat(_active = true) {
   }, [mode]);
 
   return {
-    mode, setMode,
-    input, setInput,
-    image, setImage, pickImage,
-    busy, error,
+    mode,
+    setMode,
+    input,
+    setInput,
+    image,
+    setImage,
+    pickImage,
+    busy,
+    error,
     messages: current,
     enabled,
     modeOff: !enabled[mode],
     classes: classRows.map((c) => c.name),
     subjects,
-    classLabel, setClassLabel,
-    subject, setSubject,
-    topic, setTopic,
-    send, reset,
+    classLabel,
+    setClassLabel,
+    subject,
+    setSubject,
+    topic,
+    setTopic,
+    send,
+    reset,
     inputRef,
   };
 }
